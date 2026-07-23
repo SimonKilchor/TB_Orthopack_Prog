@@ -1,0 +1,346 @@
+# ============================================================
+# Configuration matérielle OrthoPack
+# À adapter avec les vraies valeurs de ton câblage / réseau
+# ============================================================
+
+network:
+  adam6050:
+    ip: "10.0.0.1"
+    port: 502
+    unit_id: 1
+  robot_lite6:
+    ip: "192.168.1.151"
+  moxa_eds205:
+    note: "Switch Ethernet non managé, pas d'IP nécessaire pour le fonctionnement"
+
+# ============================================================
+# Profils d'outils (pinces) -- un seul actif à la fois.
+# Change juste "active_tool" ici quand tu changes de pince ; tout le
+# reste du code (positions de case, scan cartésien, calibration,
+# corrections) va chercher automatiquement les bons fichiers dans
+# config/tool_profiles/<active_tool>/.
+# ============================================================
+active_tool: "pince_petite_hd26"
+
+tool_profiles:
+  pince_petite_hd26:
+    tcp_offset_z_mm: 80    # distance bride -> pointe de la pince (mm)
+  pince_grande_hg22:
+    tcp_offset_z_mm: 93     # TODO: mesurer et renseigner la vraie longueur
+
+# ============================================================
+# Caméras Daheng -- identifiées par numéro de série (plus fiable
+# qu'un index USB, qui peut changer selon l'ordre de détection)
+# ============================================================
+cameras:
+  vision_position:
+    sn: "FCQ21110253"
+    model: "MER2-630-60U3C"
+    role: "Détection de la position des arcs sur le plateau d'entrée (couleur, rétro-éclairage)"
+  ocr:
+    sn: "FCW23070828"
+    model: "MER2-1220-32U3M"
+    role: "Lecture du numéro des arcs par OCR (monochrome, rétro-éclairage UV)"
+    # lighting_profile détermine le sous-dossier de sortie de TOUS les
+    # scripts OCR (tests/output/OCR_Tesseract/<lighting_profile>/) --
+    # change-le à chaque nouvelle configuration d'éclairage testée, pour
+    # garder une trace séparée (images + _trace.jsonl) de chaque essai.
+    # Profils déjà essayés :
+    #   - "eclairage_1_retro11V_UV" (rétro 11V + UV) -- exposure=10000, gain=15.0 ou 500000 gain 4
+    #   - "eclairage_2_UV_seul" (UV seul, sans rétro) -- exposure=500000, gain=5.0 ou 10 avec fond blanc et UV au dessus 200000 et 3.5Db fond noir avec UV sur le coté 1000000 et 5D db
+    lighting_profile: "eclairage_2_UV_seul"
+    exposure_us: 1000000   # temps d'exposition en microsecondes (0.5 s)
+    gain_db: 0          # gain en dB
+
+# ============================================================
+# Damier de calibration (caméra vision_position uniquement --
+# la caméra OCR n'a pas besoin de calibration géométrique)
+# ============================================================
+calibration_checkerboard:
+  square_size_mm: 10
+  # ATTENTION : nombre de COINS INTERNES, pas de cases.
+  # Compte toi-même les intersections noir/blanc sur ton damier
+  # physique -- ne pas se fier uniquement au calcul 270/10, 190/10
+  # (une bordure blanche peut fausser ce calcul).
+  pattern_cols: 26   # à vérifier/ajuster
+  pattern_rows: 18   # à vérifier/ajuster
+
+# ============================================================
+# Détection du plateau complet (32 cases) -- vision_position
+# Numérotation dans l'image caméra : case 0 en haut-gauche,
+# croissante vers la droite puis vers le bas, case 31 en bas-droite.
+# ATTENTION : la caméra voit le plateau tourné à 180° par rapport
+# au point de vue physique réel (face au robot) -- cf. logic/tray_vision.py
+# ============================================================
+tray_vision:
+  cell_boxes_path: "config/tray_cells_pixels.json"  # coordonnées réelles cliquées (pick_cell_boundaries.py)
+  cell_margin_x: 5   # marge interne pour éviter les lignes de la grille physique
+  cell_margin_y: 5
+  min_area: 2000       # aire minimale d'un contour valide (px^2) -- à ajuster selon les tests
+  max_area: 30000       # sous la taille d'une case complète (~194x194=37600px^2 après marge) --
+                        # rejette un faux positif qui engloberait toute la case
+  min_width: 40        # largeur minimale du rectangle englobant (px) -- élimine le bruit fin
+  min_height: 40       # hauteur minimale du rectangle englobant (px)
+  border_margin: 0     # marge supplémentaire de bord DANS la sous-image déjà réduite par cell_margin
+  fixed_threshold: 135  # utilisé seulement si threshold_method: "fixed"
+  threshold_method: "adaptive"  # "fixed" | "otsu" | "adaptive" -- adaptive recommandé
+                                  # si l'éclairage varie d'une zone à l'autre du plateau
+  adaptive_block_size: 100  # taille de la fenêtre de voisinage (px, impair) -- plus grand
+                            # = plus tolérant aux variations douces, plus petit = plus local
+  adaptive_c: 5             # plus haut = plus strict (moins de faux positifs, risque de rater
+                            # un arc à faible contraste)
+  close_kernel_size: 5  # comble les trous ENTRE les dents/fragments d'un même arc --
+                          # augmente si les arcs restent fragmentés en plusieurs petits blobs
+  close_iterations: 2     # répète la fermeture -- augmente aussi si les trous sont larges
+  open_kernel_size: 3    # enlève le bruit ponctuel isolé (garder petit, ne pas manger l'arc)
+  open_iterations: 1
+
+# ============================================================
+# Lecture OCR du numéro gravé sur l'arc (logic/ocr_reader.py) --
+# caméra ocr, prétraitement + Tesseract. À ajuster empiriquement une
+# fois l'exposition/gain caméra réglés (tests/tune_ocr_exposure.py) --
+# ces valeurs de départ n'ont pas encore été validées sur pièce réelle.
+# ============================================================
+ocr_reading:
+  scale_factor: 3            # agrandissement avant OCR -- Tesseract lit mieux les gros caractères
+  # Rehaussement de relief façon retouche photo (high-pass -> overlay/hard
+  # light -> courbes -> emboss léger) -- utile pour faire ressortir une
+  # gravure à faible contraste. Générique, utilisé par Tesseract ET EasyOCR
+  # (logic/ocr_reader.py, enhance_relief()). Désactivé par défaut : encore
+  # expérimental, à comparer avec/sans via tests/compare_ocr_engines.py.
+  relief_enhancement: true
+  high_pass_radius: 3          # rayon du flou gaussien soustrait (px) -- ~ le "High Pass" Photoshop
+  relief_blend_mode: "hard_light"  # "hard_light" | "overlay"
+  relief_curve_gamma: 0.7      # < 1 = éclaircit/contraste les tons sombres (creux de la gravure)
+  emboss_strength: 0.0         # 0 = désactivé, jusqu'à 1.0 = emboss complet
+  clahe_clip_limit: 3.0
+  clahe_tile_grid: 8
+  median_blur_ksize: 5        # débruitage avant seuillage -- doit être impair, 0 pour désactiver
+  threshold_method: "adaptive"  # "fixed" | "otsu" | "adaptive" (même convention que tray_vision)
+  fixed_threshold: 128
+  adaptive_block_size: 35      # doit être impair
+  adaptive_c: 5
+  invert: false                 # à activer si le texte binarisé ressort plus sombre que le fond
+  tesseract_psm: 7              # 7 = une seule ligne de texte -- à ajuster selon la mise en page réelle
+  # Deux conventions de numérotation possibles, pas encore tranché (cf.
+  # logic/ocr_reader.py, parse_arc_value) : entier 1-99 ou décimal 0.1-9.9.
+  # Le point est inclus dans la whitelist pour ne pas bloquer la 2e forme.
+  # TODO : vérifier si les numéros gravés contiennent aussi des lettres
+  # (ex. code taille/mâchoire) avant de restreindre la whitelist aux chiffres.
+  tesseract_whitelist: "0123456789."
+
+# ============================================================
+# Pipeline OCR expérimental n°2 (logic/ocr_pipeline_v2.py) -- indépendant
+# de ocr_reading ci-dessus, testé en parallèle avec Tesseract ET EasyOCR
+# (tests/test_pipeline_v2.py). Étapes fixes, dans l'ordre :
+# Equalize Histogram -> Gaussian Blur -> High Pass -> Adaptive Threshold
+# -> Morphology (erode).
+# ============================================================
+ocr_reading_v2:
+  tophat_kernel_size: 9
+  blur_sigma: 0.5              # Gaussian Blur, ~0.5-1 px
+  high_pass_radius: 3            # High Pass, ~2-4 px
+  adaptive_method: "gaussian"    # "mean" | "gaussian"
+  adaptive_block_size: 21        # doit être impair
+  adaptive_c: 4
+  erode_iterations: 0            # 1-2
+  tesseract_psm: 8
+  tesseract_whitelist: "0123456789."
+
+# ============================================================
+# Pipeline OCR expérimental n°3 (logic/ocr_pipeline_v3.py) -- proposé par
+# un tiers, adapté pour Tesseract ET EasyOCR (tests/test_pipeline_v3.py).
+# Top-hat -> High Pass (unsharp) -> Sobel -> Adaptive Threshold ->
+# Closing (dilate+erode) -> Upscale.
+# ============================================================
+ocr_reading_v3:
+  tophat_kernel_size: 15    # taille du noyau top-hat (px) -- doit être plus grand que le trait du numéro
+  high_pass_sigma: 5         # flou gaussien soustrait pour le high-pass
+  high_pass_weight: 1.8      # poids de l'image top-hat dans l'unsharp mask
+  high_pass_weight_low: 0.8  # poids (soustrait) de la version floutée
+  sobel_ksize: 3
+  adaptive_block_size: 25   # doit être impair
+  adaptive_c: 5
+  dilate_iterations: 1       # closing = dilate puis erode
+  erode_iterations: 1
+  scale_factor: 2            # agrandissement APRÈS binarisation (contrairement aux autres pipelines)
+  tesseract_psm: 7
+  tesseract_whitelist: "0123456789."
+
+# ============================================================
+# Pipeline OCR expérimental n°4 (logic/ocr_pipeline_v4.py) -- variante du
+# v3 proposée par un tiers, adaptée pour Tesseract ET EasyOCR
+# (tests/test_pipeline_v4.py). Top-hat -> High Pass -> Blur léger ->
+# Adaptive Threshold -> Closing -> Upscale (pas de Sobel, contrairement au v3).
+# ============================================================
+ocr_reading_v4:
+  tophat_kernel_size: 15      # plus petit que le v3 (15)
+  high_pass_sigma: 2
+  high_pass_weight: 1.8
+  high_pass_weight_low: 0.8
+  blur_kernel_size: 3         # doit être impair
+  blur_sigma: 2
+  adaptive_block_size: 25    # doit être impair
+  adaptive_c: 6
+  morph_kernel_size: 1
+  dilate_iterations: 1        # closing = dilate puis erode
+  erode_iterations: 1
+  scale_factor: 3             # agrandissement APRÈS binarisation
+  tesseract_psm: 6
+  tesseract_whitelist: "0123456789."
+
+# ============================================================
+# Pipeline OCR expérimental n°5 (logic/ocr_pipeline_v5.py) -- pensé pour
+# une gravure qui se distingue par un CONTOUR BRILLANT plutôt qu'un
+# remplissage uniforme (cf. discussion sur le crop avec "0.4").
+# Median blur renforcé -> Top-hat -> Seuillage -> Closing -> Fill
+# contours (reconstruit un glyphe plein à partir du contour) -> Upscale.
+# ============================================================
+ocr_reading_v5:
+  median_blur_ksize: 1        # plus fort que v3/v4 -- lisse le mouchetis interne
+  tophat_kernel_size: 13
+  threshold_method: "otsu"    # "otsu" | "adaptive"
+  adaptive_block_size: 2     # utilisé seulement si threshold_method: "adaptive"
+  adaptive_c: 2
+  close_kernel_size: 3
+  close_iterations: 2          # reconnecte les fragments du contour avant fill
+  min_contour_area: 5         # élimine les petits contours de bruit résiduel
+  scale_factor: 3               # agrandissement APRÈS binarisation
+  tesseract_psm: 6
+  tesseract_whitelist: "0123456789."
+
+# ============================================================
+# Pipeline OCR expérimental n°6 (logic/ocr_pipeline_v6.py) -- part de
+# enhance_relief() (cf. section ocr_reading -- high-pass/overlay/courbes/
+# emboss) au lieu d'un top-hat brut comme v5, puis enchaîne seuillage ->
+# closing -> fill contours -> upscale.
+# ============================================================
+ocr_reading_v6:
+  high_pass_radius: 3
+  relief_blend_mode: "hard_light"  # "hard_light" | "overlay"
+  relief_curve_gamma: 0.7
+  emboss_strength: 0.0
+  threshold_method: "otsu"          # "otsu" | "adaptive"
+  adaptive_block_size: 25           # utilisé seulement si threshold_method: "adaptive"
+  adaptive_c: 5
+  close_kernel_size: 3
+  close_iterations: 2                # reconnecte les fragments du contour avant fill
+  min_contour_area: 20                # élimine les petits contours de bruit résiduel
+  scale_factor: 2                      # agrandissement APRÈS binarisation
+  tesseract_psm: 7
+  tesseract_whitelist: "0123456789."
+
+# ============================================================
+# Pipeline OCR expérimental n°7 (logic/ocr_pipeline_v7.py) -- même constat
+# que v5/v6 (contour brillant en pointillés) mais avec une DILATATION
+# avant seuillage + un noyau de fermeture bien plus grand, pour reconnecter
+# les pointillés en trait continu (v5/v6 laissaient trop de blobs
+# déconnectés -- confirmé en comparant les images sauvegardées le 14/07).
+# ============================================================
+ocr_reading_v7:
+  median_blur_ksize: 5
+  high_pass_radius: 3               # utilisé par enhance_relief()
+  relief_blend_mode: "hard_light"   # "hard_light" | "overlay"
+  relief_curve_gamma: 0.7
+  emboss_strength: 0.0
+  pre_dilate_kernel_size: 5          # épaissit le contour AVANT seuillage -- nouveau vs v5/v6
+  threshold_method: "otsu"          # "otsu" | "adaptive"
+  adaptive_block_size: 25           # utilisé seulement si threshold_method: "adaptive"
+  adaptive_c: 5
+  close_kernel_size: 11              # bien plus grand que v5/v6 (3) -- referme les trous restants
+  close_iterations: 2
+  min_contour_area: 40                # un peu plus haut que v5/v6 vu les blobs plus gros après dilate
+  scale_factor: 2                      # agrandissement APRÈS binarisation
+  tesseract_psm: 7
+  tesseract_whitelist: "0123456789."
+
+# ============================================================
+# Segmentation automatique des caractères (logic/char_segmenter.py) --
+# repose sur le même principe que ocr_reading_v7 (dilate -> seuil ->
+# closing -> fill) mais SECTION SÉPARÉE : le but ici n'est plus de lire
+# via un OCR générique mais juste de délimiter chaque caractère dans un
+# crop complet de numéro. Section séparée de ocr_reading_v7 car les
+# tailles de noyau utiles diffèrent -- le crop complet couvre plusieurs
+# caractères bien plus grands (depuis la correction de la boîte de
+# découpe le 16/07, ~400-1000px par caractère) que ce pour quoi
+# ocr_reading_v7 avait été calibré à l'origine.
+#
+# Valeurs calibrées le 16/07 via tests/tune_char_segmenter.py sur les 144
+# exemples réels de labels.jsonl (grille élargie 2 fois -- le premier
+# passage donnait min_area=4000 en bord de plage, signe qu'il fallait
+# tester plus haut ; le deuxième passage confirme que 4000 est bien un
+# optimum, pas juste un bord de grille). Résultat : 97/144 = 67.4% de
+# segmentation correcte, 35/97 = 36.1% de lecture bout-en-bout (ce
+# dernier chiffre est plus bas que les ~75% par caractère de
+# test_digit_matcher car il compose l'erreur sur plusieurs caractères
+# d'affilée -- normal, pas un nouveau bug).
+# Relance tests/tune_char_segmenter.py si tu recapture beaucoup de
+# nouvelles données ou changes le setup physique (éclairage, distance
+# caméra) -- ces valeurs sont propres à l'échelle de caractère actuelle
+# (~400-1000px), pas universelles.
+# ============================================================
+char_segmentation:
+  median_blur_ksize: 5
+  high_pass_radius: 3
+  relief_blend_mode: "hard_light"
+  relief_curve_gamma: 0.7
+  emboss_strength: 0.0
+  pre_dilate_kernel_size: 9
+  threshold_method: "otsu"
+  adaptive_block_size: 25
+  adaptive_c: 5
+  close_kernel_size: 27
+  close_iterations: 2
+  min_contour_area: 4000
+  merge_gap_ratio: 0.35
+
+# ============================================================
+# ADAM-6050 -- Sorties digitales (DO) -> actionneurs pneumatiques
+# IMPORTANT : sur l'ADAM-6050, les coils DO commencent à l'adresse
+# Modbus 16 (DO0 = adresse 16, DO1 = adresse 17, etc.) -- confirmé
+# par le script de test existant de Simon (DO0 = adresse 16).
+# ============================================================
+adam_digital_outputs:
+  verin_lineaire: 16     # DO0 -- distributeur 5/2, vérin linéaire
+  verin_rotatif: 17      # DO1 -- distributeur 5/2, vérin rotatif
+  ventouse_1: 18         # DO2 -- distributeur 3/2, ventouse 1
+  ventouse_2: 19         # DO3 -- distributeur 3/2, ventouse 2
+  pince_rochu: 20        # DO4 -- distributeur 3/2, pince Rochu
+
+# ============================================================
+# ADAM-6050 -- Entrées digitales (DI) -> capteurs, boutons, sécurité
+# ============================================================
+adam_digital_inputs:
+  libre_0: 0
+  libre_1: 1
+  auto_mode: 2           # sélecteur mode automatique
+  manu_mode: 3           # sélecteur mode manuel
+  quittance: 4           # bouton quittance
+  start: 5               # bouton start
+  stop: 6                # bouton stop
+  arret_urgence: 7       # arrêt d'urgence (A-U)
+  verin_rotatif_haut: 8  # position vérin rotatif Up
+  verin_rotatif_bas: 9   # position vérin rotatif Down
+  boite_carton: 10       # capteur fin de course présence boîte carton
+  libre_11: 11
+
+# ============================================================
+# Control box UFactory Lite 6 (CGPIO, piloté via xarm-python-sdk,
+# PAS en Modbus -- accès via arm.set_cgpio_digital / get_cgpio_digital)
+# ============================================================
+lite6_cgpio_outputs:
+  colonne_orange: 0       # CD0
+  colonne_rouge: 1        # CD1
+  colonne_verte: 2        # CD2
+  # CD3-CD7 libres
+
+lite6_cgpio_inputs:
+  capteur_sachet: 0       # CD10 -- présence sachet
+  verin_lineaire_bas: 1   # CD11 -- position vérin linéaire Down
+  verin_lineaire_haut: 2  # CD12 -- position vérin linéaire Up
+  pression_1: 3           # CD13 -- pression ventouse, prise de sachet
+  pression_2: 4           # CD14 -- pression ventouse, ouverture sachet
+  # CD15-CD17 libres (index SDK 5-7)
+
+timing:
+  verin_pulse_s: 0.5

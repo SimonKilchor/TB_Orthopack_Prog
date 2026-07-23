@@ -1,0 +1,28 @@
+# ============================================================
+# Dépendances matérielles / métier
+# ============================================================
+pymodbus==3.13.1          # Modbus TCP (ADAM-6050)
+PyYAML==6.0.3              # lecture de config.yaml
+xarm-python-sdk==1.18.4    # robot Lite 6 (motion + CGPIO)
+Pillow==11.2.1             # sauvegarde des images caméra
+numpy<2                    # requis par gxipy (Daheng) -- rester en 1.x
+opencv-python==4.9.0.80
+pytesseract==0.3.13         # wrapper Python pour Tesseract OCR -- nécessite en plus
+                             # le binaire Tesseract installé sur la machine (pas fourni
+                             # par pip) : https://github.com/tesseract-ocr/tesseract
+
+# NE PAS ajouter easyocr ici -- ses dépendances (scipy/scikit-image récents)
+# forcent numpy>=2, ce qui casse gxipy ET opencv-python==4.9.0.80 (tous deux
+# figés en numpy<2). Voir requirements-ocr-compare.txt + venv séparé
+# (logic/ocr_easyocr.py, tests/compare_ocr_engines.py).
+
+# gxipy : fourni par le Galaxy SDK Daheng installé sur la machine
+# (pas un paquet pip standard -- le dossier gxipy/ doit être copié
+# à la racine du projet, voir docs/NETWORK_SETUP.md)
+
+# ============================================================
+# Outils de développement (qualité de code)
+# ============================================================
+black==26.5.1               # formatage automatique du code
+ruff==0.15.20                # linter rapide (erreurs, imports inutilisés, style)
+pytest==9.1.1                 # framework de tests unitaires (pour plus tard)

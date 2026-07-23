@@ -1,0 +1,121 @@
+{
+  "_comment": [
+    "Positions ARTICULAIRES enseignées manuellement au robot (degrés, j1-j6).",
+    "Transcrites depuis le tableau Excel de Simon le 17/07/2026.",
+    "ATTENTION : le tableau Excel liste J6 en premier -- ici tout est remis",
+    "dans l'ordre j1..j6 pour correspondre à RobotLite6.move_to_joints().",
+    "",
+    "arc_out_slots : les 6 cases du plateau 'Arc Out' (HS) pour les arcs",
+    "dont le numéro n'a pas pu être lu -- remplies dans l'ordre 0 -> 5.",
+    "NOTE : case 2, j2=+75.4 semble incohérent avec les voisines (~-60/-77)",
+    "-- probable moins manquant dans l'Excel, À VÉRIFIER avant utilisation.",
+    "",
+    "routes : enchaînements de positions nommées, dans l'ordre de passage,",
+    "pour les trajets complexes (validés physiquement par Simon)."
+  ],
+
+  "positions": {
+    "safe_plateau": {
+      "_role": "Position safe au-dessus du plateau d'entrée",
+      "j1": 3.1, "j2": 7.0, "j3": 268.3, "j4": -1.5, "j5": -98.3, "j6": -90.4
+    },
+    "prise_vue_direction_ocr": {
+      "_role": "Prise de vue, direction OCR",
+      "j1": 142.6, "j2": -23.3, "j3": 240.9, "j4": -1.8, "j5": -92.7, "j6": 57.1
+    },
+    "dessus_bagger": {
+      "_role": "Position au-dessus du bagger",
+      "j1": -96.9, "j2": -22.1, "j3": 258.9, "j4": 0.1, "j5": -79.7, "j6": -93.2
+    },
+    "sorti_plateau_bagger": {
+      "_role": "Sortie plateau, direction bagger",
+      "j1": -58.8, "j2": 11.2, "j3": 276.1, "j4": -4.1, "j5": -94.4, "j6": 74.8
+    },
+    "sorti_plateau_ocr": {
+      "_role": "Sortie plateau, direction OCR",
+      "j1": 62.0, "j2": 5.8, "j3": 263.0, "j4": -2.5, "j5": -101.8, "j6": 82.5
+    },
+    "devant_ocr": {
+      "_role": "Position devant OCR (V1 -- conservée pour référence)",
+      "j1": 132.8, "j2": -38.0, "j3": 260.4, "j4": 2.4, "j5": -67.5, "j6": -163.8
+    },
+    "devant_ocr_v2": {
+      "_role": "Position devant OCR V2 (position de lecture du numéro)",
+      "j1": 118.9, "j2": -34.1, "j3": 274.0, "j4": 45.4, "j5": -48.2, "j6": -14.3
+    },
+    "safe_ocr_v2": {
+      "_role": "Position safe au-dessus OCR V2",
+      "j1": 127.6, "j2": -9.6, "j3": 256.1, "j4": -0.4, "j5": -85.3, "j6": -10.3
+    },
+    "descente_ocr_v2": {
+      "_role": "Descente vers OCR V2",
+      "j1": 124.7, "j2": -39.3, "j3": 261.0, "j4": 2.2, "j5": -58.0, "j6": 5.4
+    },
+    "carton": {
+      "_role": "Position de dépose du sachet dans le carton",
+      "j1": -138.0, "j2": -16.4, "j3": 274.6, "j4": 1.6, "j5": -65.7, "j6": -230.0
+    },
+    "point_1": {
+      "_role": "Point intermédiaire vers le plateau Arc Out",
+      "j1": 188.9, "j2": -24.7, "j3": 246.5, "j4": -4.0, "j5": -89.7, "j6": -5.8
+    },
+    "safe_arc_out": {
+      "_role": "Point sage au-dessus du plateau Arc Out",
+      "j1": 213.3, "j2": -59.6, "j3": 216.0, "j4": -3.6, "j5": -80.1, "j6": 13.4
+    }
+  },
+
+  "arc_out_slots": [
+    { "j1": -153.8, "j2": -71.9, "j3": 207.9, "j4": 0.4, "j5": -78.5, "j6": 154.0 },
+    { "j1": -152.0, "j2": -60.1, "j3": 231.1, "j4": 0.5, "j5": -66.5, "j6": -157.2 },
+    { "j1": -150.5, "j2": 75.4, "j3": 200.9, "j4": -0.1, "j5": -80.1, "j6": -151.7 },
+    { "j1": -147.1, "j2": -65.4, "j3": 222.0, "j4": 0.0, "j5": -70.1, "j6": -148.1 },
+    { "j1": -146.4, "j2": -77.2, "j3": 197.7, "j4": 0.9, "j5": -75.4, "j6": -150.2 },
+    { "j1": -142.2, "j2": -71.7, "j3": 208.4, "j4": -0.7, "j5": -78.7, "j6": -143.7 }
+  ],
+
+  "angled_pick": {
+    "_comment": [
+      "Prise d'arc avec angle (~43° en roll) -- waypoints CARTÉSIENS enseignés",
+      "par Simon le 17/07/2026 sur UNE case d'exemple. Généralisation prévue :",
+      "translation x/y de tous les waypoints par (point caméra - référence),",
+      "z et orientations conservés. La référence = position de préhension",
+      "finale (étape 'translation_vers_arc') -- À CONFIRMER avec Simon.",
+      "NOTE : roll/pitch/yaw de translation_vers_arc ressemblaient à un",
+      "copier-coller de x/y dans l'Excel -- repris de l'étape précédente",
+      "(tcp_incline), À CONFIRMER.",
+      "Séquence : descente 90° au point décalé -> bascule TCP incliné (recul)",
+      "-> OUVERTURE PINCE -> translation vers l'arc -> FERMETURE PINCE ->",
+      "remontée +25mm avec l'angle -> retour 90°."
+    ],
+    "descente_90": {
+      "_role": "Décalage -15mm, TCP à 90° (vertical)",
+      "x": -237.1, "y": -77.0, "z": 255.8, "roll": 177.8, "pitch": 1.4, "yaw": 5.4
+    },
+    "tcp_incline": {
+      "_role": "Bascule du TCP à ~45° (recul pour dégager l'espace)",
+      "x": -235.9, "y": -22.1, "z": 231.5, "roll": 134.7, "pitch": 9.2, "yaw": 6.8
+    },
+    "translation_vers_arc": {
+      "_role": "Avance pince ouverte jusqu'à l'arc (position de préhension = référence)",
+      "x": -236.8, "y": -38.0, "z": 229.3, "roll": 134.7, "pitch": 9.2, "yaw": 6.8
+    },
+    "remontee_mm": 25.0
+  },
+
+  "routes": {
+    "aller_ocr": [
+      "safe_plateau",
+      "sorti_plateau_ocr",
+      "safe_ocr_v2",
+      "descente_ocr_v2",
+      "devant_ocr_v2"
+    ],
+    "arc_hs_depuis_ocr": [
+      "descente_ocr_v2",
+      "safe_ocr_v2",
+      "point_1",
+      "safe_arc_out"
+    ]
+  }
+}

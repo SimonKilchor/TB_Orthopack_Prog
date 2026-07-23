@@ -1,0 +1,24 @@
+# ============================================================
+# Dépendances pour comparer Tesseract vs EasyOCR vs PaddleOCR
+# (tests/compare_ocr_engines.py) -- volontairement SÉPARÉES de requirements.txt.
+#
+# easyocr et paddleocr tirent tous les deux des dépendances incompatibles
+# avec numpy<2 (requis par gxipy et opencv-python==4.9.0.80 du venv
+# principal -- voir requirements.txt). Comme ce script ne fait que relire
+# des PNG déjà capturés (pas d'accès caméra/robot), un venv à part suffit :
+#
+#   python -m venv venv_ocr_compare
+#   .\venv_ocr_compare\Scripts\Activate.ps1
+#   pip install -r requirements-ocr-compare.txt
+#   python -m tests.compare_ocr_engines
+# ============================================================
+PyYAML==6.0.3
+Pillow==11.2.1
+pytesseract==0.3.13
+easyocr==1.7.2
+paddlepaddle           # pas de version pinnée -- vérifier la dernière stable
+                        # compatible Windows au moment de l'installer
+paddleocr               # télécharge son modèle au premier lancement
+                         # (connexion internet requise une fois)
+openpyxl==3.1.5          # export du tableau de résultats (tests/grid_search_ocr.py)
+scikit-image==0.24.0      # seuillage Sauvola/Niblack (tests/grid_search_v2_complet.py)

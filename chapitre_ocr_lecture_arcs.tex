@@ -1,0 +1,381 @@
+% ============================================================
+% Chapitre : Lecture automatique du numero grave sur les arcs
+% ------------------------------------------------------------
+% Fichier autonome, pense pour etre inclus dans le document
+% principal via \input{chapitre_ocr_lecture_arcs} ou
+% \include{chapitre_ocr_lecture_arcs}.
+%
+% Packages supposes deja charges dans le preambule principal :
+%   graphicx, booktabs, listings (ou minted), xcolor, amsmath
+%
+% Les figures sont des PLACEHOLDERS (un cadre vide + legende +
+% commentaire TODO) -- remplace le \fbox{...} par la commande
+% \includegraphics correspondante une fois l'image prete, comme
+% indique juste au-dessus de chaque figure.
+%
+% Quelques extraits de code plus longs sont marques
+% "-> candidat pour annexe" : a toi de juger si tu preferes les
+% garder ici ou les deplacer en annexe et ne laisser qu'un renvoi
+% (\ref{}) dans le corps du chapitre.
+% ============================================================
+
+\chapter{Lecture automatique du numéro gravé sur les arcs}
+\label{chap:ocr}
+
+\section{Contexte et problématique}
+\label{sec:ocr-contexte}
+
+Pour trier automatiquement les arcs orthodontiques, la station doit être capable de lire, sans intervention humaine, le numéro gravé sur chaque pièce. Cette lecture est effectuée à l'aide d'une caméra industrielle Daheng MER2-1220-32U3M (monochrome), placée au-dessus d'un poste dédié et associée à un éclairage UV rasant destiné à faire ressortir la gravure sur la surface métallique de l'arc.
+
+Deux conventions de numérotation coexistent sur les arcs rencontrés en pratique~: une forme entière, comprise entre 1 et 99, et une forme décimale, comprise entre 0.1 et 9.9 (un chiffre après la virgule). Les deux formes ont dû être prises en charge par le système de lecture, sans savoir à l'avance laquelle s'applique à un arc donné.
+
+Le principal défi rencontré tout au long de ce travail ne vient pas de la reconnaissance de caractères en tant que telle, mais du \emph{style} de la gravure elle-même~: sous l'éclairage UV rasant utilisé, le contour de chaque caractère apparaît comme un \textbf{liseré brillant en pointillés} sur un fond métallique texturé, plutôt que comme un remplissage plein et continu. Cette particularité s'est révélée atypique aussi bien pour les pipelines de traitement d'image classiques (seuillage, morphologie) que pour les moteurs d'OCR pré-entraînés, conçus pour du texte imprimé ou manuscrit sur un fond globalement uniforme.
+
+Ce chapitre retrace, dans l'ordre chronologique, les deux grandes approches explorées~: dans un premier temps l'OCR générique (Tesseract, EasyOCR, PaddleOCR) avec de nombreuses variantes de prétraitement, puis --~après un constat d'échec méthodique~-- une approche entièrement différente construite sur mesure pour ce projet~: la reconnaissance de caractères par corrélation avec une base de référence labellisée à la main. Cette seconde approche constitue, pour l'auteur, un algorithme entièrement nouveau, développé spécifiquement pour ce cas d'usage plutôt qu'un outil existant simplement appliqué au problème.
+
+\section{Première approche~: OCR générique}
+\label{sec:ocr-generique}
+
+\subsection{Moteurs testés}
+
+Trois moteurs d'OCR ont été évalués en parallèle, dans un script de comparaison dédié (\texttt{tests/compare\_ocr\_engines.py})~:
+
+\begin{itemize}
+    \item \textbf{Tesseract} (via \texttt{pytesseract}), le moteur le plus classique, basé sur un pipeline de segmentation puis de reconnaissance par motifs de caractères~;
+    \item \textbf{EasyOCR}, un moteur basé sur l'apprentissage profond, entraîné sur du texte en situation réelle (photos, surfaces texturées, éclairage inégal) et ne nécessitant en principe pas de binarisation manuelle préalable~;
+    \item \textbf{PaddleOCR}, un autre moteur basé sur l'apprentissage profond, finalement abandonné en cours de projet en raison de conflits d'environnement difficiles à résoudre (incompatibilité de version entre \texttt{numpy}, la version de Python requise, et un bug connu du moteur oneDNN de PaddlePaddle provoquant un plantage systématique au chargement du modèle). Le temps nécessaire pour stabiliser cet environnement n'étant pas justifié au vu des deux autres moteurs déjà disponibles, cette piste a été abandonnée.
+\end{itemize}
+
+\subsection{Pipelines de prétraitement}
+
+Face aux premiers résultats décevants obtenus avec un prétraitement minimal, une succession de pipelines de prétraitement de plus en plus spécifiques a été développée et testée, chacun associé à Tesseract \emph{et} EasyOCR pour permettre une comparaison directe. Le tableau~\ref{tab:pipelines-v2-v7} résume la logique de chaque version.
+
+\begin{table}[h]
+\centering
+\caption{Pipelines de prétraitement successifs testés avec l'OCR générique}
+\label{tab:pipelines-v2-v7}
+\begin{tabular}{@{}cl@{}}
+\toprule
+Version & Principe \\
+\midrule
+v2 & Égalisation d'histogramme, flou gaussien, filtre passe-haut, seuillage adaptatif, érosion \\
+v3 & Top-hat, passe-haut (unsharp mask), filtre de Sobel, seuillage adaptatif, fermeture morphologique \\
+v4 & Variante de v3 sans Sobel, avec un flou léger supplémentaire \\
+v5 & Constat du contour en pointillés~: top-hat, seuillage, fermeture, \emph{reconstruction du glyphe plein par remplissage de contour} \\
+v6 & Reprend v5 en remplaçant le top-hat par un rehaussement de relief façon retouche photo (passe-haut $\rightarrow$ superposition \emph{hard light} $\rightarrow$ courbes $\rightarrow$ emboss léger) \\
+v7 & Reprend v6 en ajoutant une \emph{dilatation avant seuillage} et un noyau de fermeture beaucoup plus grand, pour mieux reconnecter les pointillés du contour \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+L'extrait ci-dessous illustre le principe du rehaussement de relief (\texttt{enhance\_relief}), réutilisé par plusieurs de ces pipelines~:
+
+\begin{lstlisting}[language=Python, caption={Rehaussement de relief avant seuillage (extrait de \texttt{logic/ocr\_reader.py})}, label=lst:enhance-relief]
+def enhance_relief(gray, cfg):
+    gray_f = gray.astype(np.float32)
+
+    # High-pass : isole le detail fin (la gravure), enleve les
+    # variations lentes d'eclairage.
+    radius = cfg.get("high_pass_radius", 3)
+    blurred = cv2.GaussianBlur(gray_f, (0, 0), sigmaX=radius)
+    high_pass = gray_f - blurred + 128
+
+    # Overlay / Hard Light : recombine le detail fin avec l'original
+    # pour booster le contraste local.
+    base = gray_f / 255.0
+    blend = np.clip(high_pass, 0, 255) / 255.0
+    result = np.where(blend < 0.5, 2 * base * blend,
+                       1 - 2 * (1 - base) * (1 - blend))
+    result = np.clip(result * 255, 0, 255).astype(np.uint8)
+
+    # Courbes (gamma) : renforce le contraste dans les tons sombres
+    # (les creux de la gravure).
+    gamma = cfg.get("relief_curve_gamma", 0.7)
+    ...
+    return result
+\end{lstlisting}
+
+% TODO: remplacer le cadre ci-dessous par
+% \includegraphics[width=0.9\textwidth]{images/pipelines_v2_v7_comparaison.png}
+\begin{figure}[h]
+    \centering
+    \fbox{\rule{0pt}{5cm}\rule{10cm}{0pt}}
+    \caption{Comparaison visuelle d'une même capture après les différents pipelines de prétraitement (v2 à v7)}
+    \label{fig:pipelines-comparaison}
+\end{figure}
+
+\subsection{Recherche systématique de filtres (\emph{grid search})}
+
+Plutôt que d'ajuster les paramètres à l'œil, un outil de recherche systématique a été développé pour tester automatiquement un grand nombre de combinaisons de filtres sur une même image, et exporter les résultats dans un tableau Excel (avec vignette de l'image traitée), trié par validité puis par confiance du moteur OCR.
+
+Une première version (\texttt{tests/grid\_search\_ocr.py}) a testé 28 variantes réparties en trois familles~: top-hat + fermeture + remplissage de contour, relief + dilatation + fermeture + remplissage, et niveaux de gris bruts avec différents modes de segmentation Tesseract. Une seconde version, plus large, écrite par l'auteur et implémentée ensuite (\texttt{tests/grid\_search\_v2\_complet.py}), a porté ce nombre à plus de 75 variantes réparties en onze familles~: top-hat, relief, niveaux de gris directs, black-hat, gradient morphologique, CLAHE, seuillage local de Sauvola, seuillage local de Niblack, laplacien de gaussienne (LoG), différence de gaussiennes (DoG), et simulation de canaux de couleur.
+
+% TODO: remplacer le cadre ci-dessous par
+% \includegraphics[width=0.9\textwidth]{images/grid_search_excel_extrait.png}
+\begin{figure}[h]
+    \centering
+    \fbox{\rule{0pt}{5cm}\rule{10cm}{0pt}}
+    \caption{Extrait du tableau Excel généré par la recherche systématique de filtres, trié par confiance décroissante}
+    \label{fig:grid-search-excel}
+\end{figure}
+
+Cette étape a livré un enseignement méthodologique important. Un des meilleurs résultats du tableau montrait un accord entre Tesseract et EasyOCR sur la valeur « 63 » pour une même variante de filtre, ce qui semblait à première vue être une confirmation solide. Une inspection visuelle directe de la vignette correspondante a toutefois révélé qu'il ne s'agissait que de bruit et de fragments déconnectés, sans aucune forme de chiffre reconnaissable~: l'accord entre les deux moteurs était purement coïncidental. Cet épisode a conduit à retenir la règle suivante pour la suite du travail~: \emph{toujours vérifier visuellement un résultat prometteur avant de lui faire confiance}, un score numérique ou un accord entre deux systèmes indépendants ne suffisant pas à garantir sa validité.
+
+\subsection{Diagnostic et abandon de cette approche}
+
+Au terme de cette exploration --~plus de cent variantes de prétraitement testées au total, combinées à trois moteurs d'OCR différents~-- le constat a été le suivant~: la gravure se présentant comme un contour brillant en pointillés sur fond texturé, elle est fondamentalement atypique pour les deux familles de méthodes essayées. Les pipelines de seuillage classique produisent soit du bruit poivre-et-sel, soit des fragments déconnectés impossibles à assembler en glyphes lisibles~; les moteurs d'OCR pré-entraînés, quant à eux, ont appris à reconnaître du texte réel (imprimé, manuscrit), pas ce type de texture. Cette approche a donc été abandonnée au profit d'une refonte du dispositif physique de capture, puis d'une méthode de reconnaissance entièrement différente.
+
+\section{Amélioration du dispositif physique de capture}
+\label{sec:ocr-dispositif}
+
+En parallèle du diagnostic logiciel, le dispositif physique de capture a été revu~: le fond diffuseur initial, dont la texture entrait en concurrence visuelle avec le signal de la gravure, a été remplacé par un fond noir uni~; l'objectif de la caméra a été changé~; enfin, l'exposition et le gain de la caméra ont été réglés empiriquement pour plusieurs configurations d'éclairage UV (avec et sans rétro-éclairage), consignées dans la configuration du projet.
+
+% TODO: remplacer le cadre ci-dessous par
+% \includegraphics[width=0.9\textwidth]{images/setup_avant_apres.png}
+\begin{figure}[h]
+    \centering
+    \fbox{\rule{0pt}{5cm}\rule{10cm}{0pt}}
+    \caption{Dispositif de capture avant (fond diffuseur) et après (fond noir) la refonte}
+    \label{fig:setup-avant-apres}
+\end{figure}
+
+Cette refonte a nettement amélioré la lisibilité brute des captures, sans toutefois rendre la gravure exploitable par l'OCR générique~: le constat de la section précédente restait valable même sur les images les plus propres obtenues avec ce nouveau dispositif.
+
+\section{Deuxième approche~: reconnaissance par corrélation}
+\label{sec:ocr-correlation}
+
+\subsection{Principe général}
+
+Plutôt que de chercher à faire fonctionner un OCR générique sur une texture pour laquelle il n'est pas conçu, l'idée retenue a été de construire une petite base de données d'exemples réels, labellisés à la main, puis de reconnaître un nouveau caractère en le comparant à chacun de ces exemples par \textbf{corrélation croisée normalisée} (fonction \texttt{cv2.matchTemplate}, mode \texttt{TM\_CCOEFF\_NORMED})~: la classe (chiffre de 0 à 9, ou point décimal) dont l'exemple de référence obtient le meilleur score de corrélation est retenue comme réponse.
+
+Cette approche s'apparente à un classifieur par plus proche voisin (\emph{1-nearest-neighbour})~: elle ne nécessite aucun entraînement au sens classique du terme, fonctionne dès qu'on dispose de quelques exemples par classe, et s'améliore mécaniquement à mesure que de nouveaux exemples réels sont ajoutés à la base de référence.
+
+\begin{lstlisting}[language=Python, caption={Cœur de la reconnaissance par corrélation (extrait de \texttt{logic/digit\_matcher.py})}, label=lst:match-character]
+def _similarity(a, b):
+    """Correlation croisee normalisee entre 2 images de meme taille
+    (1 = identique)."""
+    result = cv2.matchTemplate(a.astype(np.float32),
+                                b.astype(np.float32),
+                                cv2.TM_CCOEFF_NORMED)
+    return float(result[0, 0])
+
+def match_character(char_gray, db, resize_to=(64, 64), exclude_path=None):
+    """Compare char_gray a tous les exemples de la base, retourne la
+    classe dont le meilleur exemple a le score le plus eleve."""
+    query = cv2.resize(char_gray, resize_to, interpolation=cv2.INTER_AREA)
+    scores = []
+    for class_name, images in db.items():
+        for img_path, ref_img in images:
+            if img_path == exclude_path:
+                continue
+            scores.append((class_name, img_path, _similarity(query, ref_img)))
+    scores.sort(key=lambda t: -t[2])
+    best_class = scores[0][0]
+    return {"class": best_class, "score": scores[0][2]}
+\end{lstlisting}
+
+\subsection{Construction de la base de données de référence}
+
+Deux outils dédiés ont été développés pour constituer cette base de référence~:
+
+\begin{itemize}
+    \item un outil de capture et de labellisation (\texttt{tests/label\_ocr\_dataset.py}), affichant un flux vidéo continu de la caméra~: l'opérateur positionne l'arc, appuie sur une touche pour figer l'image, sélectionne la zone d'intérêt par deux clics (le rectangle pouvant être incliné pour suivre l'orientation réelle de l'arc), puis saisit la valeur réellement gravée~; l'ensemble est enregistré immédiatement (image brute, image recadrée, et une ligne dans un fichier de labels au format JSON Lignes)~;
+    \item un outil de découpage manuel en caractères individuels (\texttt{tests/split\_dataset\_characters.py})~: pour chaque exemple labellisé, l'opérateur clique le centre de chaque caractère dans l'ordre, la taille de la zone extraite étant ajustable au clavier. Les caractères sont ensuite rangés dans une arborescence par classe (\texttt{characters/0/}, \dots, \texttt{characters/9/}, \texttt{characters/dot/} pour le point décimal, « . » n'étant pas un nom de dossier valide sous Windows).
+\end{itemize}
+
+% TODO: remplacer le cadre ci-dessous par
+% \includegraphics[width=0.7\textwidth]{images/outil_capture_labellisation.png}
+\begin{figure}[h]
+    \centering
+    \fbox{\rule{0pt}{5cm}\rule{9cm}{0pt}}
+    \caption{Interface de l'outil de capture et de labellisation, avec flux caméra en direct}
+    \label{fig:outil-capture}
+\end{figure}
+
+\subsection{Validation par la méthode du \emph{leave-one-out}}
+
+Afin de mesurer honnêtement la qualité de la reconnaissance sans disposer d'un jeu de test séparé, chaque exemple de la base a été comparé, à tour de rôle, à \emph{tous les autres} exemples (jamais à lui-même)~: la classe du meilleur match parmi les exemples restants est comparée à la vraie classe de l'exemple exclu. Cette validation dite \emph{leave-one-out} donne un pourcentage de réussite représentatif, sans qu'il soit nécessaire de mettre de côté des exemples supplémentaires --~une contrainte importante compte tenu du nombre limité d'exemples disponibles pour certaines classes.
+
+Le tableau~\ref{tab:progression-resultats} retrace la progression de ce pourcentage au fil des itérations du projet.
+
+\begin{table}[h]
+\centering
+\caption{Progression de la précision de reconnaissance par caractère (validation leave-one-out)}
+\label{tab:progression-resultats}
+\begin{tabular}{@{}lrl@{}}
+\toprule
+Étape & Précision & Remarque \\
+\midrule
+Première version, peu d'exemples & 31{,}1\,\% & Base de référence encore très réduite \\
+Après premières captures supplémentaires & 48{,}9\,\% & \\
+Après correction du bug de chevauchement & 57{,}4\,\% & Voir section~\ref{sec:ocr-bugs} \\
+Après correction de la taille de boîte & 73{,}3\,\% & Correction majeure, voir section~\ref{sec:ocr-bugs} \\
+Après ajout d'exemples ciblés (classes faibles) & 75{,}2\,\% & 246 exemples au total \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Bugs réels rencontrés et corrigés}
+\label{sec:ocr-bugs}
+
+Le développement de cette base de référence et de sa validation a mis au jour plusieurs bugs réels, dont la résolution a chaque fois amélioré significativement la précision mesurée.
+
+\paragraph{Chevauchement des boîtes de découpe.} Dans une première version de l'outil de découpage manuel, la taille de la zone extraite était partagée entre tous les caractères d'un même exemple et appliquée \emph{après coup}, une fois tous les clics effectués. Ajuster cette taille entre deux clics modifiait donc rétroactivement la taille du premier caractère déjà cliqué, provoquant un débordement sur le caractère voisin. Ce bug a été confirmé en comparant, pixel par pixel, deux images censées représenter des caractères différents mais strictement identiques. Il a été corrigé en attribuant une taille indépendante à chaque clic, ajustable individuellement.
+
+\paragraph{Échec silencieux de l'écriture des labels.} Lors d'une session de 70 nouvelles captures, les images ont bien été enregistrées sur le disque, mais aucune des 70 lignes correspondantes n'a été ajoutée au fichier de labels --~vraisemblablement en raison d'un verrouillage temporaire du fichier par un service de synchronisation. Le code affichait pourtant un message de succès inconditionnel après chaque tentative d'écriture, masquant ainsi l'échec réel. La correction a consisté à vérifier explicitement le succès de l'écriture (avec plusieurs tentatives), à afficher une erreur claire en cas d'échec, et à développer un outil de récupération (\texttt{tests/relabel\_orphans.py}) permettant de retrouver la valeur des images déjà sauvegardées mais orphelines de leur label.
+
+\paragraph{Taille de boîte de découpe trop petite (bug principal).} Un diagnostic plus approfondi, mesurant la luminosité maximale de chaque caractère découpé, a révélé que la taille par défaut de la zone de découpe (40~pixels) était largement insuffisante pour la quasi-totalité des chiffres « 2 » à « 9 »~: leur contour gravé, brillant, tombait simplement en dehors de la zone extraite (luminosité maximale mesurée entre 30 et 150, contre 255 pour les caractères correctement cadrés). Seuls les caractères « 0 » et le point décimal, dont la taille de boîte avait été ajustée manuellement à une valeur beaucoup plus grande (environ 400~pixels), atteignaient une luminosité maximale correcte --~ce qui explique directement pourquoi ces deux classes obtenaient une précision nettement supérieure (94~et 96\,\%) aux autres chiffres au même moment. La correction --~porter la taille par défaut à 400~pixels et re-découper les exemples concernés~-- a fait passer la précision globale de 57{,}4 à 73{,}3\,\%.
+
+\subsection{Tentatives d'amélioration infructueuses, mais instructives}
+
+Deux pistes d'amélioration plausibles ont été testées puis abandonnées après mesure objective, ce qui illustre l'intérêt de la validation systématique~: une intuition raisonnable peut se révéler fausse à l'usage, et seule la mesure permet de le détecter.
+
+\paragraph{Recentrage des caractères (normalisation).} L'hypothèse testée était qu'un recentrage du caractère sur son propre contenu (détection de la boîte englobante de l'« encre » par seuillage d'Otsu, puis redimensionnement en conservant le ratio) améliorerait la reconnaissance des chiffres à traits directionnels, en réduisant la sensibilité à la position exacte du clic. Le résultat mesuré a été l'inverse~: la précision globale est passée de 57{,}4 à 50{,}8\,\%, et ce sont justement les classes « 0 » et « point » --~qui fonctionnaient déjà bien~-- qui se sont le plus dégradées (de 94 à 86\,\% et de 96 à 63\,\% respectivement). L'explication retenue est double~: le redimensionnement proportionnel efface la différence de taille relative entre un petit point et un chiffre plein, qui constituait en réalité un signal utile~; et le seuillage d'Otsu, appliqué sur de petites formes ou un fond texturé, s'avère instable.
+
+\paragraph{Vote à la majorité parmi plusieurs voisins (k-plus-proches-voisins).} L'hypothèse testée était qu'un vote parmi les $k$ meilleurs exemples (au lieu du seul meilleur) lisserait les erreurs dues à un exemple de référence isolé et peu représentatif. Testée avec $k=3$ et $k=5$, cette variante a systématiquement obtenu une précision globale inférieure à la version « meilleur exemple unique » (respectivement 71{,}5\,\% contre 75{,}2\,\%, sur un jeu de données donné). L'analyse des résultats par classe a révélé un biais lié à la taille des classes~: les classes disposant de nombreux exemples (comme « 0 » ou le point) ont mécaniquement plus de chances de placer plusieurs candidats dans le top-$k$, même de qualité médiocre, ce qui peut noyer le seul bon candidat d'une classe plus modestement représentée.
+
+\paragraph{Rejet des données synthétiques générées par IA.} Face à la difficulté de collecter davantage d'exemples pour certaines classes, la génération d'images synthétiques par IA a été envisagée. Cette piste a été écartée avant même d'être testée à grande échelle~: le raisonnement retenu est que le bruit et la texture spécifiques d'une vraie capture (grain du capteur, réflexion irrégulière de l'éclairage UV sur la surface métallique) ne peuvent pas être répliqués fidèlement par un modèle génératif, avec un risque réel de polluer la base de référence plutôt que de l'enrichir. Un outil de comparaison A/B (\texttt{tests/test\_digit\_matcher\_synthetic.py}) a néanmoins été préparé pour trancher objectivement cette question si nécessaire --~ il permet de comparer la précision leave-one-out avec et sans les exemples synthétiques mélangés à la base réelle.
+
+\section{Segmentation automatique des caractères}
+\label{sec:ocr-segmentation}
+
+\subsection{Motivation}
+
+L'approche par corrélation décrite ci-dessus suppose que chaque caractère a déjà été découpé individuellement --~ce qui, jusqu'ici, était fait manuellement par clic. Cette limitation est incompatible avec l'objectif final d'une lecture automatique sur la station~: il fallait développer une segmentation automatique, capable de délimiter chaque caractère dans un crop complet du numéro sans aucune intervention humaine.
+
+\subsection{Principe}
+
+La segmentation automatique réutilise le même constat que les pipelines de prétraitement v5 à v7~: le contour en pointillés peut être consolidé en un blob plein par caractère au moyen d'une dilatation, d'un seuillage, d'une fermeture morphologique à grand noyau, puis d'un remplissage de contour. La différence essentielle est que ce résultat binaire n'est plus transmis à un OCR générique, mais utilisé uniquement pour \emph{délimiter} la position de chaque caractère, via une analyse en composantes connexes (\texttt{cv2.connectedComponentsWithStats}). Le caractère est ensuite découpé dans l'image \emph{brute} (non binarisée) à cet emplacement, afin de rester cohérent avec le style des exemples de la base de référence, constitués eux aussi de crops bruts.
+
+\begin{lstlisting}[language=Python, caption={Détection automatique des boîtes de caractères (extrait simplifié de \texttt{logic/char\_segmenter.py})}, label=lst:find-boxes]
+def find_character_boxes(gray, cfg):
+    binary = _binarize_for_segmentation(gray, cfg)  # dilate + seuil
+                                                      # + fermeture + fill
+    num_labels, _labels, stats, _centroids = \
+        cv2.connectedComponentsWithStats(binary, connectivity=8)
+
+    boxes = []
+    for i in range(1, num_labels):  # 0 = fond
+        x, y, w, h, area = stats[i]
+        if area < cfg.get("min_contour_area", 200):
+            continue
+        boxes.append([x, y, x + w, y + h])
+
+    boxes.sort(key=lambda b: b[0])  # tri gauche -> droite
+    return merge_close_boxes(boxes)  # fusionne les blobs proches
+                                      # (meme caractere coupe en 2)
+\end{lstlisting}
+
+\subsection{Calibration systématique des paramètres}
+
+Un premier essai, reprenant directement les paramètres du pipeline de prétraitement v7, a donné un taux de segmentation correcte (nombre de caractères détectés égal au nombre attendu) de seulement 9{,}7\,\%~: les noyaux de fermeture, calibrés à une échelle de capture différente, laissaient soit le contour fragmenté en dizaines de petits blobs de bruit, soit --~à l'inverse, avec un noyau trop grand~-- plusieurs caractères fusionnés en un seul blob.
+
+Une recherche systématique par grille (\texttt{tests/tune\_char\_segmenter.py}), balayant la taille du noyau de fermeture, la dilatation préalable et l'aire minimale des contours sur l'ensemble des 144~exemples labellisés, a permis d'identifier une combinaison nettement meilleure (taille de fermeture~27, dilatation préalable~9, aire minimale~4000), portant le taux de segmentation correcte à 67{,}4\,\%.
+
+% TODO: remplacer le cadre ci-dessous par
+% \includegraphics[width=0.9\textwidth]{images/segmentation_avant_apres_calibration.png}
+\begin{figure}[h]
+    \centering
+    \fbox{\rule{0pt}{5cm}\rule{10cm}{0pt}}
+    \caption{Segmentation automatique avant et après calibration des paramètres}
+    \label{fig:segmentation-calibration}
+\end{figure}
+
+\subsection{Diagnostic visuel des échecs}
+
+Un outil dédié (\texttt{tests/debug\_segmentation.py}) dessine les boîtes détectées directement sur chaque image en échec, et classe automatiquement chaque cas en deux catégories~: \emph{fragmenté} (trop de petites boîtes détectées) ou \emph{fusionné} (un seul blob englobant plusieurs caractères). Cette visualisation a permis d'identifier que la majorité des échecs restants ne provenaient pas d'un mauvais réglage des paramètres, mais de variations physiques réelles entre les arcs~: certains matériaux réfléchissent moins bien la lumière UV, ce qui peut rendre le contour gravé d'un caractère --~en particulier un « 0 » non refermé, ou le point décimal, très petit~-- trop faible pour être détecté du tout, quel que soit le réglage de l'algorithme.
+
+% TODO: remplacer le cadre ci-dessous par
+% \includegraphics[width=0.9\textwidth]{images/exemples_fragmente_fusionne.png}
+\begin{figure}[h]
+    \centering
+    \fbox{\rule{0pt}{5cm}\rule{10cm}{0pt}}
+    \caption{Exemples d'échecs de segmentation~: cas « fragmenté » (gauche) et « fusionné » (droite)}
+    \label{fig:exemples-echecs}
+\end{figure}
+
+Une hypothèse complémentaire --~que le seuil d'aire minimale, augmenté pour filtrer le bruit de fond, éliminerait aussi le point décimal, le plus petit caractère de tous~-- a été vérifiée puis infirmée~: sur les 46~exemples contenant un point, l'aire du plus petit blob détecté ne descend jamais sous 4190, restant systématiquement au-dessus du seuil de 4000. L'absence occasionnelle du point ne provient donc pas d'un filtrage trop agressif, mais bien d'une gravure par endroits si faible qu'aucun pixel ne dépasse le seuil de luminosité --~un problème d'éclairage/de matériau, non réparable par un réglage logiciel.
+
+\section{Intégration~: une fonction de lecture unique}
+\label{sec:ocr-integration}
+
+Les deux briques --~segmentation automatique et reconnaissance par corrélation~-- ont été assemblées en une seule fonction (\texttt{logic/arc\_number\_reader.py}), au format de retour identique à celui des autres moteurs OCR du projet (\texttt{text}, \texttt{confidence}, \texttt{value}, \texttt{valid}), afin de rester interchangeable partout où un moteur de lecture est déjà appelé dans le code de la station. La base de référence de caractères est chargée une seule fois en mémoire (mise en cache), plutôt qu'à chaque lecture, pour des raisons de performance. La confiance retournée correspond au score du caractère le \emph{plus faible} de la lecture (et non à la moyenne), afin qu'un seul caractère incertain fasse chuter la confiance globale plutôt que d'être masqué par de bons scores sur les autres caractères.
+
+\section{Résultats finaux et analyse}
+\label{sec:ocr-resultats}
+
+\subsection{Résultats globaux}
+
+Sur l'ensemble des 144~captures labellisées, la chaîne complète (segmentation automatique puis reconnaissance par corrélation) obtient les résultats du tableau~\ref{tab:resultats-globaux}. La « fiabilité globale » correspond à la proportion de captures pour lesquelles le numéro complet est retrouvé correctement, rapportée à \emph{l'ensemble} des captures --~et non uniquement à celles pour lesquelles la segmentation avait déjà réussi.
+
+\begin{table}[h]
+\centering
+\caption{Résultats de la chaîne complète (segmentation + reconnaissance) sur 144 captures}
+\label{tab:resultats-globaux}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+& Segmentation correcte & Lecture bout-en-bout\footnotemark & Fiabilité globale \\
+\midrule
+Ensemble & 67{,}4\,\% (97/144) & 36{,}1\,\% (35/97) & 24{,}3\,\% (35/144) \\
+\bottomrule
+\end{tabular}
+\end{table}
+\footnotetext{Calculée uniquement parmi les captures dont la segmentation a trouvé le bon nombre de caractères.}
+
+Il est important de noter que la lecture bout-en-bout compose l'erreur de reconnaissance sur plusieurs caractères successifs~: avec une précision par caractère de l'ordre de 75\,\% (section~\ref{sec:ocr-correlation}), un numéro à trois caractères a, en supposant les erreurs indépendantes, une probabilité d'être lu entièrement correctement de l'ordre de $0{,}75^3 \approx 42\,\%$ --~du même ordre de grandeur que les 36{,}1\,\% mesurés.
+
+\subsection{Analyse par convention de numérotation}
+
+Une analyse séparée des deux conventions de numérotation --~entier (1 à 99, sans point) et décimal (0.1 à 9.9, avec point) --~s'est révélée particulièrement instructive (tableau~\ref{tab:resultats-groupes}). Les arcs des deux groupes proviennent en effet de matériaux différents, ce qui laissait supposer une qualité de gravure/réflexion UV potentiellement différente.
+
+\begin{table}[h]
+\centering
+\caption{Résultats séparés par convention de numérotation}
+\label{tab:resultats-groupes}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Groupe & Segmentation correcte & Lecture bout-en-bout & Fiabilité globale \\
+\midrule
+Entier (1--99) & 78{,}6\,\% (77/98) & 45{,}5\,\% (35/77) & 35{,}7\,\% (35/98) \\
+Décimal (0.1--9.9) & 43{,}5\,\% (20/46) & 0{,}0\,\% (0/20) & 0{,}0\,\% (0/46) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Le résultat pour le groupe décimal --~un taux de lecture bout-en-bout exactement nul sur 20~cas où la segmentation avait pourtant trouvé le bon nombre de caractères~-- est trop net pour n'être imputé qu'à une difficulté générale~: il suggère qu'un nombre de caractères correct peut, dans ce groupe, correspondre à un découpage \emph{structurellement} incorrect (par exemple, un chiffre cassé en deux morceaux par un éclairage insuffisant, compensant par coïncidence l'absence de détection du point décimal, sans que les caractères ainsi obtenus correspondent réellement au bon contenu et au bon ordre). Cette hypothèse rejoint le constat de la section~\ref{sec:ocr-segmentation}~: les arcs de ce groupe, dans une matière différente, semblent réfléchir l'éclairage UV de façon moins fiable, ce qui a un effet en cascade sur toute la chaîne de lecture.
+
+Le groupe entier, en revanche, atteint une fiabilité globale de 35{,}7\,\%, nettement supérieure à la moyenne générale --~un niveau qui, combiné à un seuil de confiance et un mécanisme de rejet des lectures douteuses (voir perspectives, section~\ref{sec:ocr-perspectives}), commence à être exploitable en conditions réelles.
+
+\subsection{Comparaison finale avec l'OCR générique}
+
+Afin de vérifier que l'abandon de l'OCR générique (section~\ref{sec:ocr-generique}) restait justifié même sur le sous-ensemble le plus simple, Tesseract et EasyOCR ont été rejoués --~en \emph{batch}, sur l'ensemble des captures déjà labellisées~-- spécifiquement sur le groupe entier, plus simple qu'un numéro décimal (pas de point à distinguer du fond, un ou deux caractères seulement). Les deux moteurs n'ont retrouvé aucun numéro correct sur ce sous-ensemble pourtant plus favorable, confirmant que la limite constatée provient bien de la nature de la gravure elle-même, et non de la complexité additionnelle apportée par le point décimal.
+
+% TODO : completer avec le detail exact du resultat de
+% tests/test_ocr_engines_on_dataset.py une fois le bon environnement
+% (celui avec pytesseract + easyocr installes) identifie et le test
+% relance.
+
+\section{Conclusion et perspectives}
+\label{sec:ocr-perspectives}
+
+Ce travail a permis de concevoir, implémenter et valider objectivement --~à chaque étape, par des mesures chiffrées plutôt que par une évaluation à l'œil~-- une chaîne de lecture automatique du numéro gravé sur les arcs, entièrement construite sur mesure pour ce projet après l'échec méthodique de trois moteurs d'OCR génériques et d'une centaine de variantes de prétraitement. Cette approche par corrélation avec une base de référence labellisée, combinée à une segmentation automatique des caractères, constitue pour l'auteur un algorithme entièrement nouveau, découvert et développé au fil de ce travail plutôt que repris d'un outil existant.
+
+Les résultats actuels --~une fiabilité globale de 35{,}7\,\% sur les arcs de convention entière, et un problème encore non résolu sur les arcs de convention décimale~-- restent en deçà de l'objectif visé pour une utilisation industrielle. Plusieurs pistes d'amélioration ont été identifiées mais n'ont pas pu être menées à terme faute de temps~:
+
+\begin{itemize}
+    \item \textbf{Davantage de données}, en particulier pour les classes de chiffres les moins représentées~: chaque ajout d'exemples réels mesuré au cours de ce travail a amélioré la précision, sans signe de plafonnement définitif.
+    \item \textbf{Un seuil de confiance avec rejet}, plutôt que de chercher à deviner chaque lecture à tout prix~: dans une chaîne de tri industrielle, il est souvent préférable de renvoyer une pièce douteuse vers une vérification manuelle que de risquer une erreur de tri silencieuse. La fonction d'intégration (section~\ref{sec:ocr-integration}) retourne déjà un score de confiance exploitable pour un tel mécanisme.
+    \item \textbf{Un éclairage adapté par matériau}, pour traiter la cause profonde des échecs observés sur le groupe décimal --~une question matérielle plutôt qu'algorithmique, qui sortait du cadre de ce qui pouvait être exploré dans le temps imparti.
+\end{itemize}
+
+% -----------------------------------------------------------
+% Candidats pour une annexe (a deplacer si tu le juges utile,
+% en ne laissant qu'un renvoi \ref{} ici) :
+%   - Code complet de tests/grid_search_v2_complet.py (75+ variantes)
+%   - Code complet de logic/char_segmenter.py
+%   - Code complet de logic/digit_matcher.py
+%   - Code complet de logic/arc_number_reader.py
+%   - Liste complete des erreurs de lecture bout-en-bout (fichier,
+%     valeur attendue, valeur lue) -- utile si tu veux illustrer les
+%     confusions les plus frequentes (ex. 7/9/point)
+% -----------------------------------------------------------

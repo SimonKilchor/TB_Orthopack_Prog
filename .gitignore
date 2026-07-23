@@ -1,0 +1,35 @@
+# ============================================================
+# OrthoPack -- fichiers a ne pas versionner
+# ============================================================
+
+# Environnements virtuels (jamais versionnes -- cf. requirements.txt)
+venv_ocr_compare/
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.pyc
+
+# IDE / divers
+.env
+.vscode/
+*.log
+
+# Donnees de cycle (generees a l'execution : etat du plateau, etc.)
+data/
+
+# Sorties de tests (~1.6 Go d'images de mise au point) -- on ne garde
+# QUE ce qui est necessaire a l'execution du programme :
+#   - les calibrations camera (.npz)
+#   - la base de reference OCR (characters/ + labels.jsonl)
+tests/output/*
+!tests/output/calibration/
+tests/output/calibration/*
+!tests/output/calibration/*.npz
+!tests/output/OCR_dataset/
+tests/output/OCR_dataset/*
+!tests/output/OCR_dataset/eclairage_2_UV_seul/
+tests/output/OCR_dataset/eclairage_2_UV_seul/*
+!tests/output/OCR_dataset/eclairage_2_UV_seul/characters/
+!tests/output/OCR_dataset/eclairage_2_UV_seul/labels.jsonl
