@@ -38,3 +38,4 @@ arrêt d'urgence.
 - `logic/` -- séquenceur (machine à états), phase de scan, prise d'arc,
   ensacheur, vision plateau, pipelines OCR, calibrations
 - `tests/` -- scripts manuels de test matériel, calibration et mise au point
+s
